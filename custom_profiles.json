@@ -956,6 +956,16 @@
                 "username": "Administrator",
                 "password": "1",
                 "transfer_type": "SFTP"
+            },
+            {
+                "sub_name": "Reach14_panelOnBoard",
+                "base_ip": "10.193.52.100",
+                "ip_range": "1-23",
+                "local_dir": "D:/Documents/LGV OnSite Projects/TC3/CC2244_SCJohnsonKenosha/Miscellanea/Devices/HMI/OnBoard/Jsmart707eX707/OnBoardForkType1Jsmart707eX707_Export_RuntimeAndProject/UpdatePackage.zip",
+                "remote_dir": "/___OS (C:)___/Users/Administrator/Desktop/Panel/OnBoard",
+                "username": "Administrator",
+                "password": "1",
+                "transfer_type": "SFTP"
             }
         ]
     }

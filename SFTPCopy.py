@@ -25,6 +25,7 @@ import logging
 import hashlib
 import difflib
 
+
 from myutils.autoupdater import check_for_updates_async, get_app_version
 from myutils.connectivity import is_host_reachable
 from myutils.tooltips import create_tooltip_btn, attach_tooltip_on_overflow, TreeviewTooltip, show_status_message
@@ -53,7 +54,7 @@ class OperationCancelledException(Exception):
 
 ###################################################################################################################################################################
 ############################################################ Add data from config.db3/StaticRoutes.xml ############################################################
-###################################################################################################################################################################
+###################################################################################################################################################################    
 
 def populate_table_from_xml(path=None):
     if not path:
@@ -1547,6 +1548,9 @@ def start_compare():
         messagebox.showerror("Error", "Please enter a valid profile.")
         return
 
+    hide_report_button()
+    close_diff_viewer()
+
     remote_dir = remote_dir_entry.get()
     username = username_entry.get()
     password = password_entry.get()
@@ -2166,6 +2170,29 @@ def show_diff_viewer_lines(compare_results):
     jump_combo.bind("<<ComboboxSelected>>", jump_to_section)
 
 
+
+diff_viewer_window = None
+
+
+def show_diff_viewer_panes_cond(compare_results, event=None):
+    global diff_viewer_window
+
+    if diff_viewer_window is not None and diff_viewer_window.winfo_exists():
+        # If already opened, just bring it to the front
+        diff_viewer_window.deiconify()
+        diff_viewer_window.lift()
+        diff_viewer_window.focus_force()
+    else:
+        show_diff_viewer_panes(compare_results)
+
+
+def close_diff_viewer():
+    global diff_viewer_window
+    if diff_viewer_window is not None and diff_viewer_window.winfo_exists():
+        diff_viewer_window.destroy()
+    diff_viewer_window = None
+
+
 def show_diff_viewer_panes(compare_results):
     """
     compare_results: dict of lgv_name -> result dict, where result has:
@@ -2174,12 +2201,14 @@ def show_diff_viewer_panes(compare_results):
                   (only present when 'same' is False and file is text/XML)
         - 'report': fallback string (used for binary/error cases)
     """
-    viewer = tk.Toplevel()
-    viewer.title("Compare Report")
-    viewer.geometry("1100x650")
+    global diff_viewer_window
+
+    diff_viewer_window = tk.Toplevel()
+    diff_viewer_window.title("Compare Report")
+    diff_viewer_window.geometry("1100x650")
 
     # --- Top bar: jump-to dropdown ---
-    top_bar = tk.Frame(viewer)
+    top_bar = tk.Frame(diff_viewer_window)
     top_bar.pack(fill=tk.X, padx=5, pady=(5,0))
 
     tk.Label(top_bar, text="Jump to:").pack(side=tk.LEFT)
@@ -2188,7 +2217,7 @@ def show_diff_viewer_panes(compare_results):
     jump_combo.pack(side=tk.LEFT, padx=5)
 
     # --- Row 2: Local / Remote column headers above their panes ---
-    headers_bar = tk.Frame(viewer)
+    headers_bar = tk.Frame(diff_viewer_window)
     headers_bar.pack(fill=tk.X, padx=5, pady=(2, 0))
  
     headers_bar.grid_columnconfigure(0, weight=1)
@@ -2197,7 +2226,7 @@ def show_diff_viewer_panes(compare_results):
     tk.Label(headers_bar, text="Remote", fg="#555", font=("Consolas", 10, "bold"), anchor="w").grid(row=0, column=1, sticky="ew")
 
     # --- Two-pane frame ---
-    frame = tk.Frame(viewer)
+    frame = tk.Frame(diff_viewer_window)
     frame.pack(fill=tk.BOTH, expand=True)
 
     left_text = tk.Text(frame, wrap=tk.NONE, font=("Consolas", 10))
@@ -2292,7 +2321,7 @@ def show_diff_viewer_panes(compare_results):
         right_text.config(state="disabled")
 
     # --- Wire combobox ---
-    lgv_names = list(compare_results.keys())
+    lgv_names = list(sorted(compare_results.keys()))
     jump_combo['values'] = lgv_names
 
     def on_lgv_selected(event=None):
@@ -2305,12 +2334,12 @@ def show_diff_viewer_panes(compare_results):
         jump_var.set(lgv_names[0])
         render_lgv(lgv_names[0])
         
-    return viewer
+    return diff_viewer_window
 
 def show_report_button(compare_results):
     # report_button.config(text="View Full Report", command=lambda: view_report(compare_results))
-    report_button.config(text="View Full Report", command=lambda: show_diff_viewer_panes(compare_results))
-    report_button.place(relx=1.0, rely=0.0, x=-250, y=682, anchor="nw")
+    report_button.config(text="View Full Report", command=lambda: show_diff_viewer_panes_cond(compare_results))
+    report_button.place(relx=1.0, rely=0.0, x=-335, y=350, anchor="nw")
 
 def hide_report_button():
     report_button.place_forget()
@@ -3997,7 +4026,9 @@ timestamp_label = tk.Label(description_frame, text="Last operation: 00:00:00", f
 timestamp_label.grid(row=0, column=1, sticky='e', padx=10, pady=0)
 
 
-report_button = ttk.Button(root, text="Results")
+report_button = ttk.Button(root, text="View Full Report")
+
+# report_button.place(relx=1.0, rely=0.0, x=-335, y=350, anchor="nw")
 
 # Enable menu for Show LGV Table if table is updated
 sync_lgv_table_state()
@@ -4103,4 +4134,10 @@ root.mainloop()
 # sftp - \logs - \logs\BB has the folder structure with folder as days
 
 #ftp - /Hard Disk2/Logs
+
+#### !!!! DELETE lgv_address_list.xml everytime profile is changed
+
+
+
+#### add delete remote path, but just the new ones created by the user
 
