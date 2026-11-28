@@ -736,7 +736,7 @@ def start_transfer():
     # Set operation active after all checks
     operation_active = True
 
-    begin_operation_ui()
+    begin_operation_ui("transfer")
 
     active_operations = 0
     cancel_event.clear()
@@ -759,7 +759,7 @@ def start_transfer():
     # Clear and populate the status table
     status_table.delete(*status_table.get_children())
     for lgv_name, host in hosts:
-        status_table.insert("", "end", values=(lgv_name, host, "Queued", "Attempting connection..."))
+        status_table.insert("", "end", values=(lgv_name, host, "Queued", "", "Attempting connection..."))
 
     result_queue = queue.Queue()
     threads = []
@@ -1200,7 +1200,7 @@ def start_download():
     # Set operation active after all checks
     operation_active = True
 
-    begin_operation_ui()
+    begin_operation_ui("download")
 
     active_operations = 0
     cancel_event.clear()
@@ -1225,7 +1225,7 @@ def start_download():
     # Clear and populate the status table
     status_table.delete(*status_table.get_children())
     for lgv_name, host in hosts:
-        status_table.insert("", "end", values=(lgv_name, host, "Queued", "Attempting connection...")) 
+        status_table.insert("", "end", values=(lgv_name, host, "Queued", "", "Attempting connection...")) 
 
     result_queue = queue.Queue()
     threads = []
@@ -1616,7 +1616,7 @@ def start_compare():
 
     operation_active = True
     
-    begin_operation_ui()
+    begin_operation_ui("compare")
 
     active_operations = 0
     cancel_event.clear()
@@ -1632,7 +1632,7 @@ def start_compare():
 
     status_table.delete(*status_table.get_children())
     for lgv_name, host in hosts:
-        status_table.insert("", "end", values=(lgv_name, host, "Queued", "Waiting..."))
+        status_table.insert("", "end", values=(lgv_name, host, "Queued", "", "Waiting..."))
 
     result_queue = queue.Queue()
     compare_results = {}
@@ -3587,9 +3587,10 @@ headings = {
     'Name'       : 'Name',
     'IPAddress'  : 'IPAddress',
     'Status'     : 'Status',
+    'Modified'   : 'Modified',
     'Description': 'Description'
 }
-
+                                                                                                                        
 def setup_treeview(treeview):
     for col in treeview['columns']:
         treeview.heading(col, text=headings[col], command=lambda _col=col: treeview_sort_column(treeview, _col, False), anchor='w')
@@ -3620,21 +3621,24 @@ def natural_keys(text):
 
 ###################################################### Update Status Table ################################################
 
-def update_status_table(host, lgv_name, status, description):
+def update_status_table(host, lgv_name, status, description, modified=None):
     """
-    Update the status table with the given host, LGV name, status, and description.
+    Update the row matching 'host'.
 
     Args:
         host (str): IP address or host identifier.
         lgv_name (str): LGV number or identifier.
         status (str): Current status (e.g., "In Progress", "Completed", "Failed").
         description (str): Additional description or details.
+        modified (str | None): Remote file's modified date. None keeps the current value; pass "" to clear it explicitly.
         status_table (ttk.Treeview): The Treeview table to update.
     """
     for child in status_table.get_children():
         row_values = status_table.item(child, "values")
         if row_values[1] == host:
-            status_table.item(child, values=(lgv_name, host, status, description))
+            if modified is None:
+                modified = row_values[3] # keep existing
+            status_table.item(child, values=(lgv_name, host, status, modified, description))
             break
 
 
@@ -3700,8 +3704,9 @@ def show_idle_state():
 def hide_idle_state():
     idle_separator.place_forget()
 
-def begin_operation_ui():
+def begin_operation_ui(mode):
     """Call this at the start of any operation (Download, Compare, Transfer, ...)."""
+    set_result_columns(mode)
     hide_idle_state()
     start_spinner()
     show_cancel_button()
@@ -3713,6 +3718,59 @@ def end_operation_ui():
     del_cancel_button()
     show_idle_state()
     enable_operation_buttons()
+
+
+###################################################### Setup table #################################################
+
+COLUMNS_DEFAULT = ("Name", "IPAddress", "Status", "Description")
+COLUMNS_COMPARE = ("Name", "IPAddress", "Status", "Modified", "Description")
+
+VALID_MODES = ("download", "compare", "transfer")
+
+LAYOUT_DEFAULT = {
+    "Name":        dict(width=20,  minwidth=20, stretch=True),
+    "IPAddress":   dict(width=60,  minwidth=20, stretch=True),
+    "Status":      dict(width=30,  minwidth=20, stretch=True),
+    "Description": dict(width=200, minwidth=20, stretch=True),
+}
+
+LAYOUT_COMPARE = {
+    "Name":        dict(width=60,  minwidth=60,  stretch=False),
+    "IPAddress":   dict(width=105, minwidth=105, stretch=False),
+    "Status":      dict(width=85,  minwidth=85,  stretch=False),
+    "Modified":    dict(width=100, minwidth=20,  stretch=False),
+    "Description": dict(width=100, minwidth=20,  stretch=False),
+}
+
+def set_result_columns(mode):
+    if mode not in VALID_MODES:
+        raise ValueError(f"Unknown mode: {mode!r}")
+    new_columns = COLUMNS_COMPARE if mode == "compare" else COLUMNS_DEFAULT
+
+    # 1. Shrink Description so the switch can't push the table wider
+    status_table.column("Description", width=50)
+    status_table["displaycolumns"] = new_columns
+    status_table.update_idletasks()   # safe now: requested width < actual width
+
+    # 2. Measure: the other visible columns, plus the Treeview's own border/padding
+    others = sum(status_table.column(col, "width")
+                 for col in new_columns if col != "Description")
+    overhead = status_table.winfo_reqwidth() - (others + 50)   # about 12 px
+
+    # 3. Description gets exactly what's left
+    free = status_table.winfo_width() - overhead - others
+    status_table.column("Description", width=max(free, 50))
+    
+
+def dump_widths(widget, depth=0, max_depth=3):
+    print("  " * depth,
+          widget.winfo_class(), widget.winfo_name(),
+          "| requested:", widget.winfo_reqwidth(),
+          "| actual:", widget.winfo_width())
+    if depth < max_depth:
+        for child in widget.winfo_children():
+            dump_widths(child, depth + 1, max_depth)
+
 
 ######################################################## Create UI ##################################################
 
@@ -3986,14 +4044,21 @@ treeview_style.configure("Treeview", rowheight=23)  # Increase row height for mo
 treeview_style.configure("Treeview", font=("Segoe UI", 10))  # Adjust font size if necessary
 treeview_style.configure("Treeview", padding=(5, 5))  # Add padding to rows (optional)
 
-columns = ("Name", "IPAddress", "Status", "Description")
+columns = ("Name", "IPAddress", "Status", "Modified", "Description")
 status_table = ttk.Treeview(table_frame, columns=columns, show="headings")
 
 # Define column properties
-status_table.column("Name", width=20, anchor='w')
-status_table.column("IPAddress", width=60, anchor='w')
-status_table.column("Status", width=30, anchor='w')
-status_table.column('Description', width=200, anchor='w')
+# status_table.column("Name",         width=20, anchor='w')
+# status_table.column("IPAddress",    width=60, anchor='w')
+# status_table.column("Status",       width=30, anchor='w')
+# status_table.column("Modified",     width=100, anchor='w')
+# status_table.column("Description",  width=200, anchor='w')
+
+status_table.column("Name",        width=60,  minwidth=60,  stretch=False, anchor='w')
+status_table.column("IPAddress",   width=105, minwidth=105, stretch=False, anchor='w')
+status_table.column("Status",      width=85,  minwidth=85,  stretch=False, anchor='w')
+status_table.column("Modified",    width=110, minwidth=110, stretch=False, anchor='w')
+status_table.column("Description", width=200, minwidth=50,  stretch=True,  anchor='w')
 
 setup_treeview(status_table)
 
@@ -4043,6 +4108,8 @@ set_paths()
 update_rename_button_state()
 
 create_spinner_widget()
+
+set_result_columns("transfer")
 
 # Disable focus for all widgets
 # disable_focus(root)
