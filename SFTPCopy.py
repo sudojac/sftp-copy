@@ -1656,6 +1656,7 @@ def start_compare():
 
 def ping_and_compare(lgv_name, host, transfer_type, port, username, password, remote_file_path, local_bytes, result_queue, compare_results):
     success = False
+    modified = "—"
     increment_active_operations()
 
     try:
@@ -1672,8 +1673,13 @@ def ping_and_compare(lgv_name, host, transfer_type, port, username, password, re
         safe_update_status_table(host, lgv_name, "In Progress", "Fetching remote file...")
 
         if transfer_type == 'SFTP':
-            remote_bytes = sftp_fetch_file(host, port, username, password, remote_file_path)
+            remote_bytes, remote_mtime = sftp_fetch_file(host, port, username, password, remote_file_path)
+            modified = format_mtime(remote_mtime)
+        else:
+            raise NotImplementedError(f"Compare not supported for {transfer_type} yet")
 
+        safe_update_status_table(host, lgv_name, "In Progress", "Comparing...")
+        
         # Compare
         filename = os.path.basename(remote_file_path)
         result = compare_files(local_bytes, remote_bytes, filename)
@@ -1713,53 +1719,19 @@ def ping_and_compare(lgv_name, host, transfer_type, port, username, password, re
 
     finally:
         finalize_operation(success, result_queue, host)
-        update_status_table(host, lgv_name, status, description)
+        update_status_table(host, lgv_name, status, description, modified=modified)
 
 
 def sftp_fetch_file(host, port, username, password, remote_file_path):
     """
     Connects via SFTP and reads a single file into memory.
-    Returns the raw bytes, or raises an exception on failure.
+
+    Returns:
+        tuple[bytes, int | None]: (file content, modified time as epoch seconds, or None if the server does not report it).
     """
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-    try:
-        ssh.connect(
-            hostname=host,
-            port=port,
-            username=username,
-            password=password,
-            timeout=5,
-            auth_timeout=5
-        )
-        sftp = ssh.open_sftp()
-
-        try:
-            with sftp.open(remote_file_path, 'rb') as f:
-                content = f.read()
-        except FileNotFoundError:
-            raise FileNotFoundError(f"Remote file not found: {remote_file_path}")
-        except IOError:
-            raise IOError(f"Could not read remote file: {remote_file_path}")
-
-        return content
-
-    finally:
-        try:
-            sftp.close()
-            ssh.close()
-        except:
-            pass
-
-
-def sftp_fetch_file(host, port, username, password, remote_file_path):
-    """
-    Connects via SFTP and reads a single file into memory.
-    Returns the raw bytes, or raises an exception on failure.
-    """
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    sftp = None
 
     try:
         ssh.connect(
@@ -1773,16 +1745,22 @@ def sftp_fetch_file(host, port, username, password, remote_file_path):
         sftp = ssh.open_sftp()
 
         with sftp.open(remote_file_path, 'rb') as f:
+            mtime = f.stat().st_mtime
             content = f.read()
 
-        return content
+        return content, mtime
 
     finally:
-        try:
+        if sftp is not None:
             sftp.close()
-            ssh.close()
-        except:
-            pass
+        ssh.close()
+
+
+def format_mtime(epoch):
+    """Epoch seconds -> 'YYYY-MM-DD HH:MM' in local time, or '—' if unknown."""
+    if epoch is None:
+        return "—"
+    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M")
 
 
 def compare_files(local_bytes, remote_bytes, filename):
@@ -3727,21 +3705,6 @@ COLUMNS_COMPARE = ("Name", "IPAddress", "Status", "Modified", "Description")
 
 VALID_MODES = ("download", "compare", "transfer")
 
-LAYOUT_DEFAULT = {
-    "Name":        dict(width=20,  minwidth=20, stretch=True),
-    "IPAddress":   dict(width=60,  minwidth=20, stretch=True),
-    "Status":      dict(width=30,  minwidth=20, stretch=True),
-    "Description": dict(width=200, minwidth=20, stretch=True),
-}
-
-LAYOUT_COMPARE = {
-    "Name":        dict(width=60,  minwidth=60,  stretch=False),
-    "IPAddress":   dict(width=105, minwidth=105, stretch=False),
-    "Status":      dict(width=85,  minwidth=85,  stretch=False),
-    "Modified":    dict(width=100, minwidth=20,  stretch=False),
-    "Description": dict(width=100, minwidth=20,  stretch=False),
-}
-
 def set_result_columns(mode):
     if mode not in VALID_MODES:
         raise ValueError(f"Unknown mode: {mode!r}")
@@ -3760,7 +3723,7 @@ def set_result_columns(mode):
     # 3. Description gets exactly what's left
     free = status_table.winfo_width() - overhead - others
     status_table.column("Description", width=max(free, 50))
-    
+
 
 def dump_widths(widget, depth=0, max_depth=3):
     print("  " * depth,
@@ -4057,7 +4020,7 @@ status_table = ttk.Treeview(table_frame, columns=columns, show="headings")
 status_table.column("Name",        width=60,  minwidth=60,  stretch=False, anchor='w')
 status_table.column("IPAddress",   width=105, minwidth=105, stretch=False, anchor='w')
 status_table.column("Status",      width=85,  minwidth=85,  stretch=False, anchor='w')
-status_table.column("Modified",    width=110, minwidth=110, stretch=False, anchor='w')
+status_table.column("Modified",    width=125, minwidth=125, stretch=False, anchor='w')
 status_table.column("Description", width=200, minwidth=50,  stretch=True,  anchor='w')
 
 setup_treeview(status_table)
