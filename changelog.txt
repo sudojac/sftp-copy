@@ -1,3 +1,10 @@
+[3.6.8.4]
+- add ancestor tag where the difference takes place
+- start adjusting compare window, add whole breadcrumbs
+- fix icon to be shown in children windows, for example compare window
+- Finish feature "profile_and_lgv_table_redesing": it was really a fix for the compare function
+- adjust button to view compare results, sort lgvs and adjust compare results window opening and close
+ 
 [3.6.8.3]
 - some more tests
 - test all operations after buttons redesign
