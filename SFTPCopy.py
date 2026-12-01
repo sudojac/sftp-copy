@@ -1548,9 +1548,6 @@ def start_compare():
         messagebox.showerror("Error", "Please enter a valid profile.")
         return
 
-    hide_report_button()
-    close_diff_viewer()
-
     remote_dir = remote_dir_entry.get()
     username = username_entry.get()
     password = password_entry.get()
@@ -1982,7 +1979,7 @@ def monitor_threads(threads, result_queue, operation_type, compare_results=None)
         summary_label.config(text=success_msg, fg="green")
 
     # Show View Report button only for compare
-    if operation_type == "compare" and compare_results:
+    if operation_type == "compare" and any( r is not None for r in compare_results.values()):
         show_report_button(compare_results)
 
     # Reset operation_active once all threads are done
@@ -3685,6 +3682,8 @@ def hide_idle_state():
 def begin_operation_ui(mode):
     """Call this at the start of any operation (Download, Compare, Transfer, ...)."""
     set_result_columns(mode)
+    hide_report_button()
+    close_diff_viewer()
     hide_idle_state()
     start_spinner()
     show_cancel_button()
