@@ -29,7 +29,7 @@ import difflib
 from myutils.autoupdater import check_for_updates_async, get_app_version
 from myutils.connectivity import is_host_reachable
 from myutils.tooltips import create_tooltip_btn, attach_tooltip_on_overflow, TreeviewTooltip, show_status_message
-from myutils.xml_breadcrumb import build_paths, format_breadcrumb
+from myutils.xml_breadcrumb import build_ancestor_lines
 
 
 CONFIG_FILE = "config.ini"
@@ -1819,16 +1819,16 @@ def compare_files(local_bytes, remote_bytes, filename):
     ))
     diff_count = sum(1 for l in diff if l.startswith(('+', '-')) and not l.startswith(('+++', '---')))
 
-    # Breadcrumb paths only make sense for pretty-printed XML
-    local_paths = build_paths(local_lines) if is_xml else None
-    remote_paths = build_paths(remote_lines) if is_xml else None
+    # Ancestor line indices, so collapsed blocks can keep parent tags visible
+    local_anc = build_ancestor_lines(local_lines) if is_xml else None
+    remote_anc = build_ancestor_lines(remote_lines) if is_xml else None
 
     # Side-by-side rows for the viewer
     rows = _collapse_equal_runs(
         _build_side_by_side(local_lines, remote_lines),
         context=2,
-        local_paths=local_paths,
-        remote_paths=remote_paths,
+        local_anc=local_anc,
+        remote_anc=remote_anc,
     )
 
     return {
@@ -1844,12 +1844,13 @@ def _prepare_lines(local_text, remote_text, filename):
     For XML files, pretty-prints both sides before diffing to avoid
     false positives from formatting differences.
     Falls back to raw lines for everything else.
-    Returns (local_lines, remote_lines, is_xml) — is_xml is True only
-    when BOTH sides were successfully pretty-printed.
+    Returns (local_lines, remote_lines, is_xml). is_xml is True for any .xml
+    file, even when strict parsing fails: vendor files use tag names like
+    <fork[1]> that ElementTree rejects, but they are already written one tag
+    per line, so the raw lines still work for breadcrumbs.
     """
-    print(f"[compare] _prepare_lines: {filename!r}")
-    
-    if filename.lower().endswith('.xml'):
+    is_xml = filename.lower().endswith('.xml')
+    if is_xml:
         try:
             import xml.etree.ElementTree as ET
 
@@ -1860,14 +1861,24 @@ def _prepare_lines(local_text, remote_text, filename):
 
             return pretty(local_text), pretty(remote_text), True
         except Exception as e:
-            print(f"[compare] XML pretty-print failed for {filename}: {type(e).__name__}: {e}")
+            # Expected for vendor "XML-like" files; keep raw lines
+            print(f"[compare] {filename}: not strict XML ({e}), using raw lines")
 
-    return local_text.splitlines(), remote_text.splitlines(), False
+    return local_text.splitlines(), remote_text.splitlines(), is_xml
 
 
-def _collapse_equal_runs(rows, context=2, local_paths=None, remote_paths=None):
-    # Map each row to its original line index on each side.
-    # A side "consumes" a line when its tag is not None (None = padding row).
+def _collapse_equal_runs(rows, context=2, local_anc=None, remote_anc=None):
+    """
+    Collapses long runs of equal rows, but keeps visible:
+      - `context` rows at each edge of the run
+      - for XML: every ancestor tag line of the next change that would
+        otherwise be hidden (Notepad++-like structure: <Tilt>, <Encoder>...)
+    Gaps of a single row are shown instead of collapsed (a marker would
+    take the same space).
+    """
+    n = len(rows)
+
+    # Original line index of each row on each side (None tag = padding row)
     positions = []
     li = ri = 0
     for row in rows:
@@ -1877,45 +1888,59 @@ def _collapse_equal_runs(rows, context=2, local_paths=None, remote_paths=None):
         if row[3] is not None:
             ri += 1
 
-    def crumb(paths, idx):
-        if paths is None or idx >= len(paths):
-            return ''
-        return format_breadcrumb(paths[idx])
+    # Line index -> row index, per side (only rows that hold a real line)
+    left_row_of, right_row_of = {}, {}
+    for r, (lpos, rpos) in enumerate(positions):
+        if rows[r][1] is not None:
+            left_row_of[lpos] = r
+        if rows[r][3] is not None:
+            right_row_of[rpos] = r
+
+    def ancestor_rows(change_row):
+        """Row indices of the ancestor tag lines of the row at `change_row`."""
+        keep = set()
+        lpos, rpos = positions[change_row]
+        if local_anc is not None and lpos < len(local_anc):
+            keep.update(left_row_of[a] for a in local_anc[lpos] if a in left_row_of)
+        if remote_anc is not None and rpos < len(remote_anc):
+            keep.update(right_row_of[a] for a in remote_anc[rpos] if a in right_row_of)
+        return keep
 
     result = []
     i = 0
-    n = len(rows)
 
     while i < n:
-        if rows[i][1] == 'equal':
-            start = i
-            while i < n and rows[i][1] == 'equal':
-                i += 1
-            run = rows[start:i]
-
-            if len(run) <= context * 2:
-                result.extend(run)
-            else:
-                result.extend(run[:context])
-                hidden = len(run) - (context * 2)
-
-                # Path of the first changed line AFTER this separator
-                # (i == n means trailing run: no change follows, no breadcrumb)
-                left_crumb = right_crumb = ''
-                if i < n:
-                    left_crumb = crumb(local_paths, positions[i][0])
-                    right_crumb = crumb(remote_paths, positions[i][1])
-
-                left_text = f'...  ·  {left_crumb}' if left_crumb else '...'
-                right_text = f'{hidden} lines unchanged'
-                if right_crumb:
-                    right_text += f'  ·  {right_crumb}'
-
-                result.append((left_text, 'collapsed', right_text, 'collapsed'))
-                result.extend(run[-context:])
-        else:
+        if rows[i][1] != 'equal':
             result.append(rows[i])
             i += 1
+            continue
+
+        start = i
+        while i < n and rows[i][1] == 'equal':
+            i += 1
+        end = i  # run is rows[start:end]; rows[end] is the next change (if any)
+
+        # Rows inside this run that must stay visible
+        visible = set(range(start, min(start + context, end)))
+        visible.update(range(max(end - context, start), end))
+        if end < n:  # a change follows: keep its ancestors that fall in this run
+            visible.update(r for r in ancestor_rows(end) if start <= r < end)
+
+        # Emit visible rows; collapse gaps of 2+ hidden rows
+        r = start
+        while r < end:
+            if r in visible:
+                result.append(rows[r])
+                r += 1
+                continue
+            gap_start = r
+            while r < end and r not in visible:
+                r += 1
+            hidden = r - gap_start
+            if hidden == 1:
+                result.append(rows[gap_start])
+            else:
+                result.append(('...', 'collapsed', f'{hidden} lines unchanged', 'collapsed'))
 
     return result
 
