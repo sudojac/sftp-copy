@@ -1,5 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, font
+import tkinter.font as tkfont
 
 class ToolTip:
     def __init__(self, widget, text, delay=400, fade_duration=500):
@@ -254,9 +255,14 @@ def attach_tooltip_on_overflow(entry_widget, text_var, separator=","):
 ################################################### Table Tooltip ###################################################
 # Revisit this class later, add target column
 class TreeviewTooltip:
-    def __init__(self, widget):
+    """Shows the full text of a truncated cell on hover."""
+
+    def __init__(self, widget, column="Description", font=("Segoe UI", 10)):
         self.widget = widget
+        self.target_column = column
+        self.font = tkfont.Font(font=font)
         self.tipwindow = None
+        self.current_item = None
         self.widget.bind("<Motion>", self.show_tooltip)
         self.widget.bind("<Leave>", self.hide_tooltip)
 
@@ -265,50 +271,36 @@ class TreeviewTooltip:
         item_id = self.widget.identify_row(event.y)
         column = self.widget.identify_column(event.x)
 
-        # If not hovering over a valid cell, hide the tooltip
-        if not item_id or column != "#4":  # "#4" corresponds to the 4th column (Description)
+        col_name = self.widget.column(column, "id") if column else None
+
+        # Not hover over target column -> hide
+        if not item_id or col_name != self.target_column:
             self.hide_tooltip()
             return
 
-        # Get the description text from the identified row
-        item_values = self.widget.item(item_id, "values")
-        description = item_values[3] if len(item_values) > 3 else ""  # Safeguard against missing data
-
-        if not description.strip():  # Hide the tooltip if there's no content
-            self.hide_tooltip()
+        # Already showing for this row -> nothing to do
+        if self.tipwindow and item_id == self.current_item:
             return
 
-        # Get the width of the column
-        column_width = self.widget.column(column, "width")
+        # Move to a different row -> drop the old tooltip first
+        self.hide_tooltip()
 
-        # Create a temporary label to measure text width
-        temp_label = tk.Label(
-            self.widget,
-            text=description,
-            font=("Segoe UI", 10),
-        )
-        temp_label.update_idletasks()  # Ensure accurate width calculation
-        text_width = temp_label.winfo_reqwidth()
-        temp_label.destroy()
+        text = self.widget.set(item_id, self.target_column)
+        if not text.strip():
+            return
 
-        # Show the tooltip only if the text width exceeds the column width
-        if text_width <= column_width:
-            self.hide_tooltip()
+        # Only show when the text does not fit in the column
+        if self.font.measure(text) <= self.widget.column(column, "width"):
             return
 
         # Calculate the position for the tooltip
         try:
             x, y, _, height = self.widget.bbox(item_id, column)
         except (ValueError, TypeError):
-            self.hide_tooltip()
             return
 
         x += self.widget.winfo_rootx()
         y += self.widget.winfo_rooty() + height
-
-        # Create the tooltip window if it doesn't exist
-        if self.tipwindow:
-            return
 
         self.tipwindow = tk.Toplevel(self.widget)
         self.tipwindow.wm_overrideredirect(True)  # Remove window decorations
@@ -317,17 +309,19 @@ class TreeviewTooltip:
         # Add the tooltip content
         label = tk.Label(
             self.tipwindow,
-            text=description,
+            text=text,
             background="lightyellow",
             relief="solid",
             borderwidth=1,
-            font=("Segoe UI", 10),
+            font=self.font,
             wraplength=400,  # Set a maximum width for the tooltip
         )
         label.pack(ipadx=5, ipady=2)
+        self.current_item = item_id
 
     def hide_tooltip(self, event=None):
         if self.tipwindow:
             self.tipwindow.destroy()
             self.tipwindow = None
+        self.current_item = None
 

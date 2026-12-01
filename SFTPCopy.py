@@ -736,7 +736,7 @@ def start_transfer():
     # Set operation active after all checks
     operation_active = True
 
-    begin_operation_ui()
+    begin_operation_ui("transfer")
 
     active_operations = 0
     cancel_event.clear()
@@ -759,7 +759,7 @@ def start_transfer():
     # Clear and populate the status table
     status_table.delete(*status_table.get_children())
     for lgv_name, host in hosts:
-        status_table.insert("", "end", values=(lgv_name, host, "Queued", "Attempting connection..."))
+        status_table.insert("", "end", values=(lgv_name, host, "Queued", "", "Attempting connection..."))
 
     result_queue = queue.Queue()
     threads = []
@@ -1200,7 +1200,7 @@ def start_download():
     # Set operation active after all checks
     operation_active = True
 
-    begin_operation_ui()
+    begin_operation_ui("download")
 
     active_operations = 0
     cancel_event.clear()
@@ -1225,7 +1225,7 @@ def start_download():
     # Clear and populate the status table
     status_table.delete(*status_table.get_children())
     for lgv_name, host in hosts:
-        status_table.insert("", "end", values=(lgv_name, host, "Queued", "Attempting connection...")) 
+        status_table.insert("", "end", values=(lgv_name, host, "Queued", "", "Attempting connection...")) 
 
     result_queue = queue.Queue()
     threads = []
@@ -1548,9 +1548,6 @@ def start_compare():
         messagebox.showerror("Error", "Please enter a valid profile.")
         return
 
-    hide_report_button()
-    close_diff_viewer()
-
     remote_dir = remote_dir_entry.get()
     username = username_entry.get()
     password = password_entry.get()
@@ -1559,6 +1556,12 @@ def start_compare():
 
     if transfer_type == 'SFTP':
         port = 20022
+    else:
+        messagebox.showinfo(
+            "Compare",
+            f"Compare is only available for SFTP for now."
+        )
+        return
 
     if not remote_dir:
         messagebox.showerror("Input Error", "Please enter the remote file path.")
@@ -1616,7 +1619,7 @@ def start_compare():
 
     operation_active = True
     
-    begin_operation_ui()
+    begin_operation_ui("compare")
 
     active_operations = 0
     cancel_event.clear()
@@ -1632,7 +1635,7 @@ def start_compare():
 
     status_table.delete(*status_table.get_children())
     for lgv_name, host in hosts:
-        status_table.insert("", "end", values=(lgv_name, host, "Queued", "Waiting..."))
+        status_table.insert("", "end", values=(lgv_name, host, "Queued", "", "Waiting..."))
 
     result_queue = queue.Queue()
     compare_results = {}
@@ -1656,6 +1659,7 @@ def start_compare():
 
 def ping_and_compare(lgv_name, host, transfer_type, port, username, password, remote_file_path, local_bytes, result_queue, compare_results):
     success = False
+    modified = "—"
     increment_active_operations()
 
     try:
@@ -1672,8 +1676,13 @@ def ping_and_compare(lgv_name, host, transfer_type, port, username, password, re
         safe_update_status_table(host, lgv_name, "In Progress", "Fetching remote file...")
 
         if transfer_type == 'SFTP':
-            remote_bytes = sftp_fetch_file(host, port, username, password, remote_file_path)
+            remote_bytes, remote_mtime = sftp_fetch_file(host, port, username, password, remote_file_path)
+            modified = format_mtime(remote_mtime)
+        else:
+            raise NotImplementedError(f"Compare not supported for {transfer_type} yet")
 
+        safe_update_status_table(host, lgv_name, "In Progress", "Comparing...")
+        
         # Compare
         filename = os.path.basename(remote_file_path)
         result = compare_files(local_bytes, remote_bytes, filename)
@@ -1713,53 +1722,19 @@ def ping_and_compare(lgv_name, host, transfer_type, port, username, password, re
 
     finally:
         finalize_operation(success, result_queue, host)
-        update_status_table(host, lgv_name, status, description)
+        update_status_table(host, lgv_name, status, description, modified=modified)
 
 
 def sftp_fetch_file(host, port, username, password, remote_file_path):
     """
     Connects via SFTP and reads a single file into memory.
-    Returns the raw bytes, or raises an exception on failure.
+
+    Returns:
+        tuple[bytes, int | None]: (file content, modified time as epoch seconds, or None if the server does not report it).
     """
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-    try:
-        ssh.connect(
-            hostname=host,
-            port=port,
-            username=username,
-            password=password,
-            timeout=5,
-            auth_timeout=5
-        )
-        sftp = ssh.open_sftp()
-
-        try:
-            with sftp.open(remote_file_path, 'rb') as f:
-                content = f.read()
-        except FileNotFoundError:
-            raise FileNotFoundError(f"Remote file not found: {remote_file_path}")
-        except IOError:
-            raise IOError(f"Could not read remote file: {remote_file_path}")
-
-        return content
-
-    finally:
-        try:
-            sftp.close()
-            ssh.close()
-        except:
-            pass
-
-
-def sftp_fetch_file(host, port, username, password, remote_file_path):
-    """
-    Connects via SFTP and reads a single file into memory.
-    Returns the raw bytes, or raises an exception on failure.
-    """
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    sftp = None
 
     try:
         ssh.connect(
@@ -1773,16 +1748,22 @@ def sftp_fetch_file(host, port, username, password, remote_file_path):
         sftp = ssh.open_sftp()
 
         with sftp.open(remote_file_path, 'rb') as f:
+            mtime = f.stat().st_mtime
             content = f.read()
 
-        return content
+        return content, mtime
 
     finally:
-        try:
+        if sftp is not None:
             sftp.close()
-            ssh.close()
-        except:
-            pass
+        ssh.close()
+
+
+def format_mtime(epoch):
+    """Epoch seconds -> 'YYYY-MM-DD HH:MM' in local time, or '—' if unknown."""
+    if epoch is None:
+        return "—"
+    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M")
 
 
 def compare_files(local_bytes, remote_bytes, filename):
@@ -2004,7 +1985,7 @@ def monitor_threads(threads, result_queue, operation_type, compare_results=None)
         summary_label.config(text=success_msg, fg="green")
 
     # Show View Report button only for compare
-    if operation_type == "compare" and compare_results:
+    if operation_type == "compare" and any( r is not None for r in compare_results.values()):
         show_report_button(compare_results)
 
     # Reset operation_active once all threads are done
@@ -3587,9 +3568,10 @@ headings = {
     'Name'       : 'Name',
     'IPAddress'  : 'IPAddress',
     'Status'     : 'Status',
+    'Modified'   : 'Modified',
     'Description': 'Description'
 }
-
+                                                                                                                        
 def setup_treeview(treeview):
     for col in treeview['columns']:
         treeview.heading(col, text=headings[col], command=lambda _col=col: treeview_sort_column(treeview, _col, False), anchor='w')
@@ -3620,21 +3602,24 @@ def natural_keys(text):
 
 ###################################################### Update Status Table ################################################
 
-def update_status_table(host, lgv_name, status, description):
+def update_status_table(host, lgv_name, status, description, modified=None):
     """
-    Update the status table with the given host, LGV name, status, and description.
+    Update the row matching 'host'.
 
     Args:
         host (str): IP address or host identifier.
         lgv_name (str): LGV number or identifier.
         status (str): Current status (e.g., "In Progress", "Completed", "Failed").
         description (str): Additional description or details.
+        modified (str | None): Remote file's modified date. None keeps the current value; pass "" to clear it explicitly.
         status_table (ttk.Treeview): The Treeview table to update.
     """
     for child in status_table.get_children():
         row_values = status_table.item(child, "values")
         if row_values[1] == host:
-            status_table.item(child, values=(lgv_name, host, status, description))
+            if modified is None:
+                modified = row_values[3] # keep existing
+            status_table.item(child, values=(lgv_name, host, status, modified, description))
             break
 
 
@@ -3700,8 +3685,11 @@ def show_idle_state():
 def hide_idle_state():
     idle_separator.place_forget()
 
-def begin_operation_ui():
+def begin_operation_ui(mode):
     """Call this at the start of any operation (Download, Compare, Transfer, ...)."""
+    set_result_columns(mode)
+    hide_report_button()
+    close_diff_viewer()
     hide_idle_state()
     start_spinner()
     show_cancel_button()
@@ -3713,6 +3701,44 @@ def end_operation_ui():
     del_cancel_button()
     show_idle_state()
     enable_operation_buttons()
+
+
+###################################################### Setup table #################################################
+
+COLUMNS_DEFAULT = ("Name", "IPAddress", "Status", "Description")
+COLUMNS_COMPARE = ("Name", "IPAddress", "Status", "Modified", "Description")
+
+VALID_MODES = ("download", "compare", "transfer")
+
+def set_result_columns(mode):
+    if mode not in VALID_MODES:
+        raise ValueError(f"Unknown mode: {mode!r}")
+    new_columns = COLUMNS_COMPARE if mode == "compare" else COLUMNS_DEFAULT
+
+    # 1. Shrink Description so the switch can't push the table wider
+    status_table.column("Description", width=50)
+    status_table["displaycolumns"] = new_columns
+    status_table.update_idletasks()   # safe now: requested width < actual width
+
+    # 2. Measure: the other visible columns, plus the Treeview's own border/padding
+    others = sum(status_table.column(col, "width")
+                 for col in new_columns if col != "Description")
+    overhead = status_table.winfo_reqwidth() - (others + 50)   # about 12 px
+
+    # 3. Description gets exactly what's left
+    free = status_table.winfo_width() - overhead - others
+    status_table.column("Description", width=max(free, 50))
+
+
+def dump_widths(widget, depth=0, max_depth=3):
+    print("  " * depth,
+          widget.winfo_class(), widget.winfo_name(),
+          "| requested:", widget.winfo_reqwidth(),
+          "| actual:", widget.winfo_width())
+    if depth < max_depth:
+        for child in widget.winfo_children():
+            dump_widths(child, depth + 1, max_depth)
+
 
 ######################################################## Create UI ##################################################
 
@@ -3986,14 +4012,21 @@ treeview_style.configure("Treeview", rowheight=23)  # Increase row height for mo
 treeview_style.configure("Treeview", font=("Segoe UI", 10))  # Adjust font size if necessary
 treeview_style.configure("Treeview", padding=(5, 5))  # Add padding to rows (optional)
 
-columns = ("Name", "IPAddress", "Status", "Description")
+columns = ("Name", "IPAddress", "Status", "Modified", "Description")
 status_table = ttk.Treeview(table_frame, columns=columns, show="headings")
 
 # Define column properties
-status_table.column("Name", width=20, anchor='w')
-status_table.column("IPAddress", width=60, anchor='w')
-status_table.column("Status", width=30, anchor='w')
-status_table.column('Description', width=200, anchor='w')
+# status_table.column("Name",         width=20, anchor='w')
+# status_table.column("IPAddress",    width=60, anchor='w')
+# status_table.column("Status",       width=30, anchor='w')
+# status_table.column("Modified",     width=100, anchor='w')
+# status_table.column("Description",  width=200, anchor='w')
+
+status_table.column("Name",        width=60,  minwidth=60,  stretch=False, anchor='w')
+status_table.column("IPAddress",   width=105, minwidth=105, stretch=False, anchor='w')
+status_table.column("Status",      width=85,  minwidth=85,  stretch=False, anchor='w')
+status_table.column("Modified",    width=125, minwidth=125, stretch=False, anchor='w')
+status_table.column("Description", width=200, minwidth=50,  stretch=True,  anchor='w')
 
 setup_treeview(status_table)
 
@@ -4043,6 +4076,8 @@ set_paths()
 update_rename_button_state()
 
 create_spinner_widget()
+
+set_result_columns("transfer")
 
 # Disable focus for all widgets
 # disable_focus(root)
