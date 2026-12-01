@@ -1556,6 +1556,12 @@ def start_compare():
 
     if transfer_type == 'SFTP':
         port = 20022
+    else:
+        messagebox.showinfo(
+            "Compare",
+            f"Compare is only available for SFTP for now."
+        )
+        return
 
     if not remote_dir:
         messagebox.showerror("Input Error", "Please enter the remote file path.")
