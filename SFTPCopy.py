@@ -29,6 +29,7 @@ import difflib
 from myutils.autoupdater import check_for_updates_async, get_app_version
 from myutils.connectivity import is_host_reachable
 from myutils.tooltips import create_tooltip_btn, attach_tooltip_on_overflow, TreeviewTooltip, show_status_message
+from myutils.xml_breadcrumb import build_paths, format_breadcrumb
 
 
 CONFIG_FILE = "config.ini"
@@ -1778,14 +1779,14 @@ def compare_files(local_bytes, remote_bytes, filename):
     """
     local_hash = hashlib.md5(local_bytes).hexdigest()
     remote_hash = hashlib.md5(remote_bytes).hexdigest()
- 
+
     if local_hash == remote_hash:
         return {
             'same': True,
             'diff_lines': 0,
             'report': 'Files are identical.'
         }
- 
+
     # Heuristic: genuine text files essentially never contain null bytes,
     # even if they happen to be technically valid UTF-8 by coincidence
     if b'\x00' in local_bytes or b'\x00' in remote_bytes:
@@ -1797,7 +1798,7 @@ def compare_files(local_bytes, remote_bytes, filename):
             is_binary = False
         except UnicodeDecodeError:
             is_binary = True
- 
+
     if is_binary:
         return {
             'same': False,
@@ -1805,9 +1806,9 @@ def compare_files(local_bytes, remote_bytes, filename):
             'report': f'{filename}: Files differ (binary file, cannot show diff).'
             # no 'rows' key — viewer will fall back to showing 'report'
         }
- 
-    local_lines, remote_lines = _prepare_lines(local_text, remote_text, filename)
- 
+
+    local_lines, remote_lines, is_xml = _prepare_lines(local_text, remote_text, filename)
+
     # Unified diff — kept for diff_lines count and as a plain-text fallback
     diff = list(difflib.unified_diff(
         local_lines,
@@ -1817,10 +1818,19 @@ def compare_files(local_bytes, remote_bytes, filename):
         lineterm=''
     ))
     diff_count = sum(1 for l in diff if l.startswith(('+', '-')) and not l.startswith(('+++', '---')))
- 
+
+    # Breadcrumb paths only make sense for pretty-printed XML
+    local_paths = build_paths(local_lines) if is_xml else None
+    remote_paths = build_paths(remote_lines) if is_xml else None
+
     # Side-by-side rows for the viewer
-    rows = _collapse_equal_runs(_build_side_by_side(local_lines, remote_lines), context=2)
- 
+    rows = _collapse_equal_runs(
+        _build_side_by_side(local_lines, remote_lines),
+        context=2,
+        local_paths=local_paths,
+        remote_paths=remote_paths,
+    )
+
     return {
         'same': False,
         'diff_lines': diff_count,
@@ -1834,61 +1844,94 @@ def _prepare_lines(local_text, remote_text, filename):
     For XML files, pretty-prints both sides before diffing to avoid
     false positives from formatting differences.
     Falls back to raw lines for everything else.
+    Returns (local_lines, remote_lines, is_xml) — is_xml is True only
+    when BOTH sides were successfully pretty-printed.
     """
+    print(f"[compare] _prepare_lines: {filename!r}")
+    
     if filename.lower().endswith('.xml'):
         try:
             import xml.etree.ElementTree as ET
 
             def pretty(text):
-                root = ET.fromstring(text)
+                root = ET.fromstring(text.strip())
                 ET.indent(root)
                 return ET.tostring(root, encoding='unicode').splitlines()
 
-            return pretty(local_text), pretty(remote_text)
-        except Exception:
-            pass  # fall through to raw lines if XML parsing fails
+            return pretty(local_text), pretty(remote_text), True
+        except Exception as e:
+            print(f"[compare] XML pretty-print failed for {filename}: {type(e).__name__}: {e}")
 
-    return local_text.splitlines(), remote_text.splitlines()
+    return local_text.splitlines(), remote_text.splitlines(), False
 
 
-def _collapse_equal_runs(rows, context=2):
+def _collapse_equal_runs(rows, context=2, local_paths=None, remote_paths=None):
+    # Map each row to its original line index on each side.
+    # A side "consumes" a line when its tag is not None (None = padding row).
+    positions = []
+    li = ri = 0
+    for row in rows:
+        positions.append((li, ri))
+        if row[1] is not None:
+            li += 1
+        if row[3] is not None:
+            ri += 1
+
+    def crumb(paths, idx):
+        if paths is None or idx >= len(paths):
+            return ''
+        return format_breadcrumb(paths[idx])
+
     result = []
     i = 0
     n = len(rows)
- 
+
     while i < n:
         if rows[i][1] == 'equal':
             start = i
             while i < n and rows[i][1] == 'equal':
                 i += 1
             run = rows[start:i]
- 
+
             if len(run) <= context * 2:
                 result.extend(run)
             else:
                 result.extend(run[:context])
                 hidden = len(run) - (context * 2)
-                result.append(('...', 'collapsed', f'{hidden} lines unchanged', 'collapsed'))
+
+                # Path of the first changed line AFTER this separator
+                # (i == n means trailing run: no change follows, no breadcrumb)
+                left_crumb = right_crumb = ''
+                if i < n:
+                    left_crumb = crumb(local_paths, positions[i][0])
+                    right_crumb = crumb(remote_paths, positions[i][1])
+
+                left_text = f'...  ·  {left_crumb}' if left_crumb else '...'
+                right_text = f'{hidden} lines unchanged'
+                if right_crumb:
+                    right_text += f'  ·  {right_crumb}'
+
+                result.append((left_text, 'collapsed', right_text, 'collapsed'))
                 result.extend(run[-context:])
         else:
             result.append(rows[i])
             i += 1
- 
+
     return result
 
 
 def _build_side_by_side(local_lines, remote_lines):
     matcher = difflib.SequenceMatcher(None, local_lines, remote_lines)
     rows = []
- 
+
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         local_chunk = local_lines[i1:i2]
         remote_chunk = remote_lines[j1:j2]
- 
+
         if tag == 'equal':
             for l, r in zip(local_chunk, remote_chunk):
                 rows.append((l, 'equal', r, 'equal'))
- 
+
         elif tag == 'replace':
             max_len = max(len(local_chunk), len(remote_chunk))
             for idx in range(max_len):
@@ -1897,15 +1940,15 @@ def _build_side_by_side(local_lines, remote_lines):
                 l_tag = 'removed' if idx < len(local_chunk) else None
                 r_tag = 'added' if idx < len(remote_chunk) else None
                 rows.append((l, l_tag, r, r_tag))
- 
+
         elif tag == 'delete':
             for l in local_chunk:
                 rows.append((l, 'removed', '', None))
- 
+
         elif tag == 'insert':
             for r in remote_chunk:
                 rows.append(('', None, r, 'added'))
- 
+
     return rows
 
 
