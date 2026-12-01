@@ -3554,13 +3554,6 @@ def disable_focus(widget):
         disable_focus(child)
 
 
-############################# Set GUI icon ##########################
-def set_icon():
-    if os.path.exists(icon_path):
-        root.iconbitmap(icon_path)
-    else:
-        print("Icon file not found.")
-
 ################################################# Setup Status table ##############################################
 # Dictionary to maintain custom headings
 
@@ -3751,7 +3744,12 @@ if getattr(sys, 'frozen', False):
     icon_path = os.path.join(sys._MEIPASS, "./transfer.ico")
 else:
     icon_path = os.path.abspath("./transfer.ico")
-# root.iconbitmap(icon_path)
+
+############################# Set GUI icon ##########################
+if os.path.exists(icon_path):
+    root.iconbitmap(default=icon_path)
+else:
+    print("Icon file not found.")
 
 window_width = 557
 window_lenght = 690 # 670
@@ -3759,9 +3757,6 @@ root.geometry(f"{window_width}x{window_lenght}")
 root.minsize(window_width, window_lenght)
 
 # root.resizable(False, False)
-
-# Apply the icon after the window is initialized
-root.after(100, set_icon)
 
 style = ttk.Style()
 # Create a style for the Entry widget
